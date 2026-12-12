@@ -163,6 +163,9 @@ class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
       if ((options['fastSeek'] ?? false) as bool) {
         _seekFlags |= mdk.SeekFlag.keyFrame;
       }
+      if (!((options['seekInCache'] ?? true) as bool)) {
+        _seekFlags &= ~mdk.SeekFlag.inCache;
+      }
       _lowLatency = (options['lowLatency'] ?? 0) as int;
       _maxWidth = options["maxWidth"];
       _maxHeight = options["maxHeight"];
