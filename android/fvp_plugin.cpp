@@ -16,6 +16,8 @@
 #include <mutex>
 #include <sys/system_properties.h>
 
+#define SLOG(...) __android_log_print(ANDROID_LOG_INFO, "FvpSurface", __VA_ARGS__)
+
 using namespace std;
 
 class TexturePlayer final : public mdk::Player
@@ -93,6 +95,7 @@ Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, j
                                                     jlong tex_id, jobject surface, jint w, jint h, jboolean tunnel) {
     lock_guard<mutex> lock(playersMutex);
     if (!player_handle || !surface) {
+        SLOG("unbind view %lld (surface gone)", (long long)tex_id);
         if (auto it = players.find(tex_id); it != players.end()) {
             releaseSurface(env, *it->second);
             players.erase(it);
@@ -102,10 +105,12 @@ Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, j
         return;
     }
     if (deadViews.count(tex_id)) {
-        clog << "player of view " + std::to_string(tex_id) + " was deleted, surface ignored" << endl;
+        SLOG("view %lld: player %lld was deleted, surface ignored", (long long)tex_id, (long long)player_handle);
         return;
     }
     assert(surface && "null surface");
+    SLOG("bind view %lld to player %lld (%dx%d, views %zu, dead %zu)", (long long)tex_id,
+         (long long)player_handle, w, h, players.size() + 1, deadViews.size());
     viewPlayers[tex_id] = player_handle;
     auto player = make_shared<TexturePlayer>(player_handle);
     clog << __func__ << endl;
@@ -195,6 +200,7 @@ MdkReleasePlayerSurfaces(int64_t player_handle)
             ++it;
             continue;
         }
+        SLOG("player %lld deleted: view %lld marked dead", (long long)player_handle, (long long)it->first);
         deadViews.insert(it->first);
         it = viewPlayers.erase(it);
     }
