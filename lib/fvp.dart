@@ -18,6 +18,7 @@ export 'src/create_cancellation.dart'
 /// If 'platforms' not set, this implementation will be used for all platforms.
 ///
 /// 'fastSeek': bool. default is false, faster but not accurate, i.e. result position can be a few seconds different from requested position
+/// 'seekInCache': bool. default is true. Seek inside the already buffered data when the target is in it, instead of seeking the source. Set false to always seek the source, e.g. when in-cache seeks leave the picture frozen on some devices.
 ///
 /// "video.decoders": a list of decoder names. supported decoders: https://github.com/wang-bin/mdk-sdk/wiki/Decoders
 ///
