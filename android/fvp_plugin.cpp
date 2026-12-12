@@ -11,7 +11,9 @@
 #include <mdk/MediaInfo.h>
 #include <cassert>
 #include <unordered_map>
+#include <unordered_set>
 #include <iostream>
+#include <mutex>
 #include <sys/system_properties.h>
 
 using namespace std;
@@ -36,6 +38,14 @@ private:
 };
 
 static unordered_map<int64_t, shared_ptr<TexturePlayer>> players;
+// Which player each platform view was given, kept after its surface is
+// released. Once that player is deleted the view is dead: a SurfaceView can
+// still get surfaceCreated later (app back from background) and must not
+// bind the freed player.
+static unordered_map<int64_t, jlong> viewPlayers;
+static unordered_set<int64_t> deadViews;
+// nativeSetSurface runs on the Android main thread, player deletion on Dart's.
+static mutex playersMutex;
 
 // Detaches a surface binding from its player. In direct-surface mode the codec
 // is released BEFORE the surface dies, or it wedges (dequeue -10000) and the
@@ -81,6 +91,7 @@ extern "C"
 JNIEXPORT void JNICALL
 Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, jlong player_handle,
                                                     jlong tex_id, jobject surface, jint w, jint h, jboolean tunnel) {
+    lock_guard<mutex> lock(playersMutex);
     if (!player_handle || !surface) {
         if (auto it = players.find(tex_id); it != players.end()) {
             releaseSurface(env, *it->second);
@@ -90,7 +101,12 @@ Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, j
         }
         return;
     }
+    if (deadViews.count(tex_id)) {
+        clog << "player of view " + std::to_string(tex_id) + " was deleted, surface ignored" << endl;
+        return;
+    }
     assert(surface && "null surface");
+    viewPlayers[tex_id] = player_handle;
     auto player = make_shared<TexturePlayer>(player_handle);
     clog << __func__ << endl;
     if (tunnel) {
@@ -117,6 +133,7 @@ extern "C"
 JNIEXPORT void JNICALL
 Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurfaceSize(JNIEnv *env, jobject thiz, jlong tex_id,
                                                         jint w, jint h) {
+    lock_guard<mutex> lock(playersMutex);
     auto it = players.find(tex_id);
     if (it == players.end()) {
         return;
@@ -166,11 +183,20 @@ extern "C"
 JNIEXPORT void JNICALL
 MdkReleasePlayerSurfaces(int64_t player_handle)
 {
+    lock_guard<mutex> lock(playersMutex);
     auto vm = static_cast<JavaVM *>(mdk::javaVM(nullptr));
     JNIEnv *env = nullptr;
     bool attached = false;
     if (vm && vm->GetEnv((void **) &env, JNI_VERSION_1_4) == JNI_EDETACHED) {
         attached = vm->AttachCurrentThread(&env, nullptr) == JNI_OK;
+    }
+    for (auto it = viewPlayers.begin(); it != viewPlayers.end();) {
+        if (it->second != player_handle) {
+            ++it;
+            continue;
+        }
+        deadViews.insert(it->first);
+        it = viewPlayers.erase(it);
     }
     for (auto it = players.begin(); it != players.end();) {
         if (it->second->handle != player_handle) {
@@ -189,6 +215,7 @@ extern "C"
 JNIEXPORT void* JNICALL
 MdkGetPlayerVid(int64_t tex_id)
 {
+    lock_guard<mutex> lock(playersMutex);
     if (tex_id < 0)
         return nullptr;
     if (const auto it = players.find(tex_id); it != players.end()) {
