@@ -16,7 +16,36 @@
 #include <mutex>
 #include <sys/system_properties.h>
 
-#define SLOG(...) __android_log_print(ANDROID_LOG_INFO, "FvpSurface", __VA_ARGS__)
+#include <cstdarg>
+#include <cstdio>
+#include <ctime>
+#include <sys/time.h>
+
+// Diagnostic build only: logcat on the TV holds ~2 minutes, so the same lines
+// also go to a file beside the app's own logs. Capped at 2 MB.
+static void slogFile(const char* fmt, ...) {
+    static std::mutex m;
+    std::lock_guard<std::mutex> lock(m);
+    static const char* path = "/sdcard/Android/data/com.iptvplayer/files/logs/fvp-surface.log";
+    FILE* f = fopen(path, "a");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    if (ftell(f) > 2 * 1024 * 1024) { fclose(f); return; }
+    timeval tv;
+    gettimeofday(&tv, nullptr);
+    tm t;
+    localtime_r(&tv.tv_sec, &t);
+    fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d.%03d ", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday,
+            t.tm_hour, t.tm_min, t.tm_sec, (int)(tv.tv_usec / 1000));
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+#define SLOG(...) do { __android_log_print(ANDROID_LOG_INFO, "FvpSurface", __VA_ARGS__); slogFile(__VA_ARGS__); } while (0)
 
 using namespace std;
 
