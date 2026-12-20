@@ -74,7 +74,8 @@ static unordered_map<int64_t, shared_ptr<TexturePlayer>> players;
 // still get surfaceCreated later (app back from background) and must not
 // bind the freed player.
 static unordered_map<int64_t, jlong> viewPlayers;
-static unordered_set<int64_t> deadViews;
+// View ids are reused: a view is dead only for the player it was given.
+static unordered_map<int64_t, jlong> deadViews;
 // nativeSetSurface runs on the Android main thread, player deletion on Dart's.
 static mutex playersMutex;
 
@@ -120,6 +121,13 @@ void JNI_OnUnload(JavaVM *vm, void *reserved) {
 
 extern "C"
 JNIEXPORT void JNICALL
+Java_com_mediadevkit_fvp_FvpPlugin_nativeViewCreated(JNIEnv *env, jclass clazz, jlong tex_id) {
+    lock_guard<mutex> lock(playersMutex);
+    if (deadViews.erase(tex_id)) SLOG("new view %lld: dead mark cleared", (long long)tex_id);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
 Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, jlong player_handle,
                                                     jlong tex_id, jobject surface, jint w, jint h, jboolean tunnel) {
     lock_guard<mutex> lock(playersMutex);
@@ -133,9 +141,13 @@ Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, j
         }
         return;
     }
-    if (deadViews.count(tex_id)) {
-        SLOG("view %lld: player %lld was deleted, surface ignored", (long long)tex_id, (long long)player_handle);
-        return;
+    if (auto dead = deadViews.find(tex_id); dead != deadViews.end()) {
+        if (dead->second == player_handle) {
+            SLOG("view %lld: player %lld was deleted, surface ignored", (long long)tex_id, (long long)player_handle);
+            return;
+        }
+        SLOG("view %lld reused by player %lld: dead mark cleared", (long long)tex_id, (long long)player_handle);
+        deadViews.erase(dead);
     }
     assert(surface && "null surface");
     SLOG("bind view %lld to player %lld (%dx%d, views %zu, dead %zu)", (long long)tex_id,
@@ -230,7 +242,7 @@ MdkReleasePlayerSurfaces(int64_t player_handle)
             continue;
         }
         SLOG("player %lld deleted: view %lld marked dead", (long long)player_handle, (long long)it->first);
-        deadViews.insert(it->first);
+        deadViews[it->first] = player_handle;
         it = viewPlayers.erase(it);
     }
     for (auto it = players.begin(); it != players.end();) {
