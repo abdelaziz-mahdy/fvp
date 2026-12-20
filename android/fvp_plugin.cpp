@@ -43,7 +43,8 @@ static unordered_map<int64_t, shared_ptr<TexturePlayer>> players;
 // still get surfaceCreated later (app back from background) and must not
 // bind the freed player.
 static unordered_map<int64_t, jlong> viewPlayers;
-static unordered_set<int64_t> deadViews;
+// View ids are reused: a view is dead only for the player it was given.
+static unordered_map<int64_t, jlong> deadViews;
 // nativeSetSurface runs on the Android main thread, player deletion on Dart's.
 static mutex playersMutex;
 
@@ -89,6 +90,13 @@ void JNI_OnUnload(JavaVM *vm, void *reserved) {
 
 extern "C"
 JNIEXPORT void JNICALL
+Java_com_mediadevkit_fvp_FvpPlugin_nativeViewCreated(JNIEnv *env, jclass clazz, jlong tex_id) {
+    lock_guard<mutex> lock(playersMutex);
+    deadViews.erase(tex_id);
+}
+
+extern "C"
+JNIEXPORT void JNICALL
 Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, jlong player_handle,
                                                     jlong tex_id, jobject surface, jint w, jint h, jboolean tunnel) {
     lock_guard<mutex> lock(playersMutex);
@@ -101,9 +109,12 @@ Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, j
         }
         return;
     }
-    if (deadViews.count(tex_id)) {
-        clog << "player of view " + std::to_string(tex_id) + " was deleted, surface ignored" << endl;
-        return;
+    if (auto dead = deadViews.find(tex_id); dead != deadViews.end()) {
+        if (dead->second == player_handle) {
+            clog << "player of view " + std::to_string(tex_id) + " was deleted, surface ignored" << endl;
+            return;
+        }
+        deadViews.erase(dead);
     }
     assert(surface && "null surface");
     viewPlayers[tex_id] = player_handle;
@@ -195,7 +206,7 @@ MdkReleasePlayerSurfaces(int64_t player_handle)
             ++it;
             continue;
         }
-        deadViews.insert(it->first);
+        deadViews[it->first] = player_handle;
         it = viewPlayers.erase(it);
     }
     for (auto it = players.begin(); it != players.end();) {
